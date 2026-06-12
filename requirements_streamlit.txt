@@ -1,0 +1,8 @@
+streamlit
+pandas
+playwright
+beautifulsoup4
+matplotlib
+reportlab
+joblib
+scikit-learn

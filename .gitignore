@@ -1,0 +1,46 @@
+# Virtual environment
+venv/
+.env/
+.venv/
+
+# Data and generated reports
+data/
+reports/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# Environment variables / secrets
+.env
+.env.*
+!.env.example
+
+# Streamlit secrets
+.streamlit/secrets.toml
+
+# Logs
+*.log
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE / Editor
+.vscode/
+.idea/
+
+# Build / distribution
+build/
+dist/
+*.egg-info/
+
+# Model files - optional, uncomment if you do not want to push trained models
+# *.pkl
+# *.joblib
+# *.pickle
