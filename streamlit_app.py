@@ -173,10 +173,9 @@ def load_module_from_path(module_name: str, path: Path):
 
 @st.cache_resource(show_spinner=False)
 def get_scraper_module():
-    return load_module_from_path(
-        "x_live_scroll_to_csv",
-        PROJECT_ROOT / "scripts" / "x_live_scroll_to_csv.py",
-    )
+    from src.scraping import x_post_scraper
+
+    return x_post_scraper
 
 
 def safe_dataframe(df: pd.DataFrame) -> pd.DataFrame:
@@ -274,53 +273,11 @@ def predict_sentiment_dataframe(
     model_path: str | None = None,
     text_column: str = "post_text",
 ) -> pd.DataFrame:
-    """Add predicted_sentiment and sentiment_confidence columns."""
-    out = df.copy()
+    """Run one or more models and apply the shared 0.75 confidence policy."""
+    from src.sentiment.inference import predict_sentiment_dataframe as layered_predict
 
-    if text_column not in out.columns:
-        raise ValueError(f"Missing text column: {text_column}")
-
-    texts = out[text_column].fillna("").astype(str).tolist()
-
-    model = None
-    model_error = ""
-
-    if model_path:
-        model, model_error = load_ml_model(model_path)
-
-    if model is not None:
-        preds = model.predict(texts)
-        out["predicted_sentiment"] = [str(p).lower() for p in preds]
-
-        # If model supports predict_proba, use max probability as confidence.
-        if hasattr(model, "predict_proba"):
-            try:
-                proba = model.predict_proba(texts)
-                out["sentiment_confidence"] = proba.max(axis=1)
-            except Exception:
-                out["sentiment_confidence"] = 0.80
-        else:
-            out["sentiment_confidence"] = 0.80
-
-        out["sentiment_source"] = "ml_model"
-        return out
-
-    sentiments = []
-    confidences = []
-
-    for text in texts:
-        sentiment, confidence = fallback_sentiment(text)
-        sentiments.append(sentiment)
-        confidences.append(confidence)
-
-    out["predicted_sentiment"] = sentiments
-    out["sentiment_confidence"] = confidences
-    out["sentiment_source"] = "fallback_lexicon"
-
-    if model_path and model_error:
-        out["model_load_warning"] = model_error
-
-    return out
+    model_paths = [path.strip() for path in re.split(r"[\n;,]+", model_path or "") if path.strip()]
+    return layered_predict(df, model_paths=model_paths, text_column=text_column)
 
 
 # ---------------------------------------------------------------------
@@ -329,14 +286,15 @@ def predict_sentiment_dataframe(
 
 def score_dataframe(df: pd.DataFrame) -> Tuple[pd.DataFrame, Dict[str, Any]]:
     from src.impact_multiplier import add_post_impact_multiplier, summarize_topic_impact
+    from src.scraping.x_profile_enricher import enrich_profiles
 
-    scored = add_post_impact_multiplier(df)
+    scored = add_post_impact_multiplier(enrich_profiles(df))
     summary = summarize_topic_impact(scored)
     return scored, summary
 
 
 def generate_pdf_report(scored_df: pd.DataFrame, keyword: str, output_pdf: Path) -> Path:
-    from src.report_layer import generate_mood_report
+    from src.reporting.pdf_report import generate_mood_report
 
     return generate_mood_report(
         scored_df=scored_df,
@@ -406,7 +364,7 @@ with st.sidebar:
         model_path = st.text_input(
             "Model path",
             value=default_model_path,
-            help="Should be a sklearn-compatible pipeline with predict().",
+            help="One or more sklearn-compatible model paths, separated by commas, semicolons, or new lines.",
         )
         st.caption("If the model fails to load, the app falls back to a simple lexicon scorer.")
 
@@ -451,6 +409,7 @@ if run_button:
     raw_csv_path = DATA_DIR / f"{slug}_{timestamp}_raw_posts.csv"
     sentiment_csv_path = DATA_DIR / f"{slug}_{timestamp}_with_sentiment.csv"
     scored_csv_path = DATA_DIR / f"{slug}_{timestamp}_scored.csv"
+    enriched_csv_path = DATA_DIR / f"{slug}_{timestamp}_enriched.csv"
     report_pdf_path = REPORTS_DIR / f"{slug}_{timestamp}_mood_report.pdf"
 
     progress = st.progress(0)
@@ -496,6 +455,7 @@ if run_button:
         status.info("Calculating impact multipliers and topic mood score...")
         scored_df, summary = score_dataframe(sentiment_df)
         scored_df.to_csv(scored_csv_path, index=False, encoding="utf-8-sig")
+        scored_df.to_csv(enriched_csv_path, index=False, encoding="utf-8-sig")
         progress.progress(75)
 
         status.info("Generating PDF report...")
@@ -544,6 +504,12 @@ if run_button:
                         "bookmarks",
                         "predicted_sentiment",
                         "sentiment_confidence",
+                        "engagement_score",
+                        "profile_score",
+                        "author_voice_multiplier",
+                        "organicness_score",
+                        "genuineness_score",
+                        "final_impact_score",
                         "reception_category",
                         "engagement_category",
                         "signed_impact_score",
@@ -556,7 +522,7 @@ if run_button:
 
         st.subheader("Downloads")
 
-        dl1, dl2, dl3 = st.columns(3)
+        dl1, dl2, dl3, dl4 = st.columns(4)
 
         with dl1:
             st.download_button(
@@ -578,6 +544,15 @@ if run_button:
 
         with dl3:
             st.download_button(
+                "Download enriched CSV",
+                data=enriched_csv_path.read_bytes(),
+                file_name=enriched_csv_path.name,
+                mime="text/csv",
+                use_container_width=True,
+            )
+
+        with dl4:
+            st.download_button(
                 "Download PDF report",
                 data=report_pdf_path.read_bytes(),
                 file_name=report_pdf_path.name,
@@ -592,6 +567,7 @@ if run_button:
                         "raw_csv": str(raw_csv_path),
                         "sentiment_csv": str(sentiment_csv_path),
                         "scored_csv": str(scored_csv_path),
+                        "enriched_csv": str(enriched_csv_path),
                         "pdf_report": str(report_pdf_path),
                     },
                     indent=2,
@@ -618,7 +594,7 @@ with st.expander("How this app calculates the score"):
 
         ```text
         Post Impact Score =
-        Views × Reception Multiplier × Engagement Multiplier × Sentiment Direction × Sentiment Confidence
+        Views x Reception Multiplier x Engagement Multiplier x Author Voice Multiplier x Sentiment Direction x Sentiment Confidence
         ```
 
         Final topic score:
